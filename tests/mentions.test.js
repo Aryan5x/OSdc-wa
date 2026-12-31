@@ -213,15 +213,19 @@ test("link commands on WhatsApp use the real sender and are not forwarded", asyn
     whatsappToDiscord: new Map([[GROUP, ["channel-a"]]]),
     routing,
     messageMap: createMessageMap(),
-    linkCommands: { handleWhatsAppMessage: (...args) => { seen.push(args); return "done"; } },
+    linkCommands: {
+      handleWhatsAppMessage: (...args) => { seen.push(args); return "done"; },
+      handleOwnMessage: () => "own account",
+    },
   });
   const command = (key = {}) => ({
     key: { remoteJid: GROUP, id: "in-1", participant: ALICE_LID, participantAlt: ALICE_PHONE, ...key },
     message: { conversation: "!link ABCD2345" },
   });
 
-  // The bridge's own messages include text that people wrote on Discord.
-  await handler(command({ fromMe: true }));
+  // The bridge's own account never reaches the code check.
+  await handler(command({ fromMe: true, id: "own" }));
+  assert.equal(sent.pop()[1].text, "own account");
   assert.deepEqual([seen, sent], [[], []]);
 
   await handler(command());
@@ -232,6 +236,85 @@ test("link commands on WhatsApp use the real sender and are not forwarded", asyn
   await handler(command());
   assert.equal(sent.length, 1, "no reply where the bridge may not post");
   assert.deepEqual(forwarded, []);
+});
+
+test("link commands work in a private chat, and nothing else there is touched", async () => {
+  const seen = [];
+  const sent = [];
+  const forwarded = [];
+  const whatsappToDiscord = new Map([[GROUP, ["channel-a"]]]);
+  const handler = createWhatsAppMessageHandler({
+    baileys: { normalizeMessageContent: (content) => content, getContentType: (content) => Object.keys(content)[0] },
+    webhooks: new Map([["channel-a", { send: async ({ content }) => { forwarded.push(content); return { id: "1" }; } }]]),
+    whatsapp: { sendMessage: async (chatId, { text }) => sent.push([chatId, text]), profilePictureUrl: async () => undefined },
+    whatsappToDiscord,
+    // The bridge may not post in the group, as in an announcement group.
+    routing: { toDiscord: () => true, toWhatsApp: () => false },
+    messageMap: createMessageMap(),
+    getContactAliases: (jid) => jid === ALICE_LID ? [ALICE_LID, ALICE_PHONE] : [],
+    linkCommands: { handleWhatsAppMessage: (...args) => { seen.push(args); return "done"; } },
+  });
+  const write = (conversation, key = {}) => handler({
+    key: { remoteJid: ALICE_LID, id: "in-1", ...key },
+    message: { conversation },
+  });
+
+  await write("!link ABCD2345");
+  assert.deepEqual(seen, [["!link ABCD2345", [ALICE_LID, undefined, ALICE_LID, ALICE_PHONE], "in-1"]]);
+  assert.deepEqual(sent, [[ALICE_LID, "done"]]);
+
+  await write("hello, my !link code is ABCD2345");
+  await write("!unlink", { fromMe: true });
+  await write("!unlink", { remoteJid: "status@broadcast" });
+  await write("!unlink", { remoteJid: "120000000000000009@g.us", participant: ALICE_LID });
+  assert.deepEqual([seen.length, sent.length, forwarded], [1, 1, []]);
+
+  // A private chat that is bridged keeps forwarding everything else.
+  whatsappToDiscord.set(ALICE_LID, ["channel-a"]);
+  await write("!unlink", { id: "in-2" });
+  await write("hello", { id: "in-3" });
+  assert.deepEqual([seen.length, sent.length, forwarded], [2, 2, ["hello"]]);
+});
+
+test("the bridge's owner can unlink from their own number, but not link", async () => {
+  const sent = [];
+  const removed = [];
+  const own = ["15550009999@s.whatsapp.net", "777@lid"];
+  const messageMap = createMessageMap();
+  const handler = createWhatsAppMessageHandler({
+    baileys: { normalizeMessageContent: (content) => content, getContentType: (content) => Object.keys(content)[0] },
+    webhooks: new Map([["channel-a", { send: () => assert.fail("a command was forwarded") }]]),
+    whatsapp: {
+      user: { id: "15550009999:7@s.whatsapp.net", lid: "777:7@lid" },
+      sendMessage: async (chatId, { text }) => sent.push([chatId, text]),
+    },
+    whatsappToDiscord: new Map([[GROUP, ["channel-a"]]]),
+    routing: { toDiscord: () => true, toWhatsApp: () => true },
+    messageMap,
+    linkCommands: createLinkCommands({
+      accountLinks: { link: () => assert.fail("linked"), unlinkWhatsApp: (jids) => removed.push(jids) },
+      discordGuildId: "guild-a",
+    }),
+  });
+  const write = (id, conversation, remoteJid) => handler({
+    key: { remoteJid, id, fromMe: true, participant: "777@lid" }, message: { conversation },
+  });
+
+  await write("own-1", "!link ABCD2345", GROUP);
+  await write("own-2", "!unlink", GROUP);
+  await write("own-3", "!unlink", "777@lid");
+  assert.deepEqual(sent.map(([chatId, text]) => [chatId, text.slice(0, 27)]), [
+    [GROUP, "This WhatsApp account runs "],
+    [GROUP, "Your Discord account is no "],
+    ["777@lid", "Your Discord account is no "],
+  ]);
+  assert.deepEqual(removed, [own, own]);
+
+  // Not in someone else's private chat, and not for text the bridge sent.
+  await write("own-4", "!unlink", ALICE_LID);
+  messageMap.link("discord-1", GROUP, { key: { remoteJid: GROUP, id: "own-5" } }, "channel-a");
+  await write("own-5", "!unlink", GROUP);
+  assert.equal(sent.length, 3);
 });
 
 test("different commands both run, and a repeated one gets no reply", async () => {

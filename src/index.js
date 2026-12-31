@@ -100,7 +100,13 @@ let linkCommands;
 if (process.env.ACCOUNT_LINKS_PATH) {
   try {
     accountLinks = openAccountLinks(path.resolve(process.env.ACCOUNT_LINKS_PATH));
-    linkCommands = createLinkCommands({ accountLinks, discordGuildId: DISCORD_GUILD_ID });
+    linkCommands = createLinkCommands({
+      accountLinks,
+      discordGuildId: DISCORD_GUILD_ID,
+      getBridgeJid: process.env.SHOW_BRIDGE_NUMBER === "true"
+        ? () => whatsapp?.user?.id
+        : undefined,
+    });
   } catch (error) {
     console.error("Account linking is off because its file could not be read:", error.message);
   }

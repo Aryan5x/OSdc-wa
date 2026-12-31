@@ -205,8 +205,39 @@ function createWhatsAppMessageHandler({
   accountLinks,
   linkCommands,
 }) {
+  async function answerLinkCommand(whatsappMessage, content, senderJids, canReply) {
+    const { remoteJid, id } = whatsappMessage.key;
+    const text = whatsappMessage.key.fromMe
+      ? linkCommands.handleOwnMessage(content, senderJids, id)
+      : linkCommands.handleWhatsAppMessage(content, senderJids, id);
+    if (!text || !canReply) return;
+    try {
+      await whatsapp.sendMessage(remoteJid, { text }, { quoted: whatsappMessage });
+    } catch (error) {
+      console.error("Could not answer a link command on WhatsApp:", error.message);
+    }
+  }
+
   return async function handleWhatsAppMessage(whatsappMessage) {
     const { remoteJid: rawChatId, id: whatsappMessageId } = whatsappMessage.key;
+
+    // Link commands also work in a private chat with the bridge, for people who
+    // cannot write in the group. Nothing else in that chat is looked at.
+    const { fromMe } = whatsappMessage.key;
+    const ownJids = [whatsapp?.user?.id, whatsapp?.user?.lid].map(normalizeContactJid);
+    const isPrivateChat = Boolean(normalizeContactJid(rawChatId));
+    if (linkCommands && isPrivateChat && (!fromMe || ownJids.includes(normalizeContactJid(rawChatId)))) {
+      const content = readWhatsAppMessage(baileys, whatsappMessage)?.content;
+      if (isLinkCommand(content)) {
+        if (fromMe) return answerLinkCommand(whatsappMessage, content, ownJids, true);
+        return answerLinkCommand(whatsappMessage, content, [
+          rawChatId,
+          whatsappMessage.key.remoteJidAlt,
+          ...(getContactAliases?.(rawChatId) || []),
+        ], true);
+      }
+    }
+
     const chatId = resolveMappedChatId(
       whatsappToDiscord,
       whatsappMessage.key,
@@ -240,6 +271,12 @@ function createWhatsAppMessageHandler({
     if (whatsappMessage.key.fromMe) {
       if (!messageMap.wasForwarded(chatId, whatsappMessageId)) {
         invalidateDiscordSenderContext(chatId);
+        const content = linkCommands && isGroupChat &&
+          readWhatsAppMessage(baileys, whatsappMessage)?.content;
+        if (content && isLinkCommand(content)) {
+          await answerLinkCommand(whatsappMessage, content, ownJids,
+            mappedDestinations.some(({ channelId }) => routing.toWhatsApp(chatId, channelId)));
+        }
       }
       return;
     }
@@ -254,18 +291,11 @@ function createWhatsAppMessageHandler({
     const { body, content } = source;
 
     if (linkCommands && isGroupChat && isLinkCommand(content)) {
-      const text = linkCommands.handleWhatsAppMessage(content, [
+      return answerLinkCommand(whatsappMessage, content, [
         whatsappMessage.key.participant,
         whatsappMessage.key.participantAlt,
-      ], whatsappMessageId);
-      // Do not post in a group where the bridge may not send.
-      if (!text || !destinations.some(({ channelId }) => routing.toWhatsApp(chatId, channelId))) return;
-      try {
-        await whatsapp.sendMessage(rawChatId, { text }, { quoted: whatsappMessage });
-      } catch (error) {
-        console.error("Could not answer a link command on WhatsApp:", error.message);
-      }
-      return;
+        // Do not post in a group where the bridge may not send.
+      ], destinations.some(({ channelId }) => routing.toWhatsApp(chatId, channelId)));
     }
 
     // The command is answered here and never forwarded.

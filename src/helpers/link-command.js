@@ -33,7 +33,8 @@ function createCode() {
 
 // A user asks for a code on Discord and sends it from WhatsApp. That proves
 // both accounts are theirs, and nobody has to type a phone number.
-function createLinkCommands({ accountLinks, discordGuildId, now = Date.now }) {
+// getBridgeJid is only passed when the bridge's number may be shown on Discord.
+function createLinkCommands({ accountLinks, discordGuildId, getBridgeJid, now = Date.now }) {
   const pending = new Map();
   const handledMessages = new Set();
 
@@ -61,11 +62,23 @@ function createLinkCommands({ accountLinks, discordGuildId, now = Date.now }) {
     return code;
   }
 
+  // The bridge's number, and a link to a private chat with the command typed in.
+  function chatLink(command) {
+    const [number, server] = normalizeContactJid(getBridgeJid?.())?.split("@") || [];
+    if (server !== "s.whatsapp.net") return [];
+    const url = `https://wa.me/${number}?text=${encodeURIComponent(command)}`;
+    return [
+      `**The bridge's number is +${number}.** [Tap here to open the chat with the command already typed](<${url}>).`,
+    ];
+  }
+
   function discordReply({ commandName, user }) {
     if (commandName === "link") {
+      const command = `!link ${requestCode(user)}`;
       return [
-        "Send this from your own WhatsApp account, in the WhatsApp group connected to this server:",
-        `\`\`\`\n!link ${requestCode(user)}\n\`\`\``,
+        "Send this from your own WhatsApp account, in the WhatsApp group connected to this server or in a private chat with the bridge's number:",
+        `\`\`\`\n${command}\n\`\`\``,
+        ...chatLink(command),
         "The code works once and expires in 5 minutes. Do not share it.",
         "It does not work from the WhatsApp account that runs the bridge.",
         "After that, mentioning you here also mentions you in the group. Use `/unlink` to stop.",
@@ -91,8 +104,8 @@ function createLinkCommands({ accountLinks, discordGuildId, now = Date.now }) {
     if (!request || !jids.length) {
       return "That code is wrong or has expired. Use /link on Discord to get a new one.";
     }
-    pending.delete(code);
     accountLinks.link(request.discordId, jids);
+    pending.delete(code);
     return `Linked to ${request.name} on Discord. If this is not you, send !unlink.`;
   }
 
@@ -123,7 +136,16 @@ function createLinkCommands({ accountLinks, discordGuildId, now = Date.now }) {
     handleDiscordMessage(message) {
       cancelCodes(message.author.id);
       pending.delete(readLinkCommand(message.content)?.code);
-      return "Send that in the WhatsApp group, not here. Use `/link` to get a new code.";
+      return "Send that on WhatsApp, not here. Use `/link` to get a new code.";
+    },
+
+    // Text from Discord is sent by the bridge's account too, so a code from it
+    // proves nothing. Removing its own link is safe.
+    handleOwnMessage(text, ownJids, messageId) {
+      if (readLinkCommand(text).name === "unlink") {
+        return this.handleWhatsAppMessage(text, ownJids, messageId);
+      }
+      return "This WhatsApp account runs the bridge, so it cannot use !link.";
     },
 
     // WhatsApp can deliver a message twice. Running an old !unlink again could

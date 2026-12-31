@@ -23,7 +23,7 @@ function setup(t, contents) {
   return file;
 }
 
-function commands(t) {
+function commands(t, options) {
   const file = setup(t);
   const accountLinks = openAccountLinks(file);
   const clock = { now: 0 };
@@ -31,6 +31,7 @@ function commands(t) {
     accountLinks,
     discordGuildId: "guild-a",
     now: () => clock.now,
+    ...options,
   });
   let messages = 0;
   const { handleWhatsAppMessage } = linkCommands;
@@ -148,6 +149,26 @@ test("a code still works when it is pasted with its Discord formatting", async (
   }
 });
 
+test("the bridge's number is only shown when that is turned on", async (t) => {
+  const hidden = await commands(t).use("link");
+  assert.doesNotMatch(hidden.content, /wa\.me|number is/);
+
+  // WhatsApp adds a device number to the bridge's own JID.
+  let jid = "15550009999:7@s.whatsapp.net";
+  const { linkCommands, use } = commands(t, { getBridgeJid: () => jid });
+  const { content, flags } = await use("link");
+  assert.equal(flags, 64);
+  const [, number, text] = content.match(/<https:\/\/wa\.me\/(\d+)\?text=([^>]+)>/);
+  assert.equal(number, "15550009999");
+  assert.match(content, /number is \+15550009999\./);
+  assert.match(linkCommands.handleWhatsAppMessage(decodeURIComponent(text), [PHONE]), /Linked to Alice/);
+
+  // Not connected yet, or known only by an ID that is not a phone number.
+  for (jid of [undefined, "999888777:7@lid"]) {
+    assert.doesNotMatch((await use("link")).content, /wa\.me|number is/);
+  }
+});
+
 test("old, replaced and unknown codes do not link anything", async (t) => {
   const { accountLinks, clock, code, linkCommands } = commands(t);
   const replaced = await code();
@@ -209,9 +230,13 @@ test("a save error is reported without private details", async (t) => {
   const { code, linkCommands } = commands(t);
   const error = t.mock.method(console, "error", () => {});
   const open = await code();
-  t.mock.method(fs, "renameSync", () => { throw new Error("disk full"); });
+  const rename = t.mock.method(fs, "renameSync", () => { throw new Error("disk full"); });
   assert.match(linkCommands.handleWhatsAppMessage(`!link ${open}`, [PHONE]), /went wrong/);
   assert.doesNotMatch(error.mock.calls[0].arguments.join(" "), /\d{5}/);
+
+  // The code was not used up, so trying again works.
+  rename.mock.restore();
+  assert.match(linkCommands.handleWhatsAppMessage(`!link ${open}`, [PHONE]), /Linked to Alice/);
 });
 
 test("only a link command on its own counts as one", () => {

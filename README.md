@@ -236,11 +236,12 @@ ACCOUNT_LINKS_PATH=auth_info_baileys/account-links.json
 
 1. A member uses `/link` on Discord. Only they can see the reply, which contains
    a code that works once and expires after 5 minutes.
-2. They send `!link CODE` from their own WhatsApp account in a bridged group.
-   This proves that the account is theirs. The message is not forwarded.
+2. They send `!link CODE` from their own WhatsApp account, in a bridged group or
+   in a private chat with the bridge's number. This proves that the account is
+   theirs. The message is not forwarded.
 3. Mentioning them on Discord now mentions them in WhatsApp groups they are in.
 
-`/unlink` on Discord or `!unlink` in a bridged group removes the link. Linking
+`/unlink` on Discord or `!unlink` on WhatsApp removes the link. Linking
 again replaces the old one, and each account can only have one link.
 
 It also works the other way: when someone mentions a linked member on WhatsApp,
@@ -249,17 +250,24 @@ Discord shows them as a Discord mention, but does not notify them.
 People stay as plain text if they are not linked, or not in that WhatsApp group.
 So do mentions in code blocks, escaped mentions, and forwarded messages. IDs in a
 Discord message are only used to look up saved links, so they can never reach
-another WhatsApp account. Contact chats do not support linking.
+another WhatsApp account. Mentions sent to contact chats stay as plain text.
 
-The WhatsApp account that runs the bridge cannot use `!link`, because its own
-messages are ignored to prevent loops. It can be added to the file by hand, but
+Members of an announcement group cannot write there, so they need the private
+chat to link. To help them find it, set `SHOW_BRIDGE_NUMBER=true` in `.env`. The
+reply to `/link` then has the number, and a link that opens the chat with the
+command already typed. This shows the bridge's number to anyone on the Discord server, so leave
+it off if the number is personal, and share it yourself instead. In private chats, the bridge only reacts to `!link`
+and `!unlink`, unless that chat is bridged.
+
+The WhatsApp account that runs the bridge cannot use `!link`, because messages
+from Discord are sent by that account too. It can be added to the file by hand, but
 its owner gets no notification, since the bridge sends the mention itself.
 
 **Privacy:** the file holds Discord user IDs with their WhatsApp IDs, which can
 contain phone numbers. It is never sent to either platform or written to the
-logs. Keep it private like the session itself. Linking does show the group that
-both accounts belong to the same person: the reply to `!link` includes their
-Discord name, and a WhatsApp mention shows the member the same way as a mention
+logs. Keep it private like the session itself. Linking in a group does show it
+that both accounts belong to the same person, because the reply to `!link`
+includes their Discord name. A private chat avoids that. A WhatsApp mention shows the member the same way as a mention
 typed in that group.
 
 The file can also be edited by hand while the bridge is stopped. Invalid entries
